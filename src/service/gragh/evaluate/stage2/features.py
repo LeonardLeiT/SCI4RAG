@@ -10,17 +10,22 @@ features are never collapsed into one scalar.
 ``load_feature_table`` reads ``edge_features.parquet`` and indexes rows by the
 directed DOI pair ``(paper_i_doi, paper_j_doi)`` so a Stage-1 edge
 ``source_doi -> target_doi`` joins directly.
+
+``to_model_row`` / ``model_feature_names`` are the single vectorisation point
+shared by training and inference, so the learned model can never see a
+different column order than the one it was fitted on.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
 from src.core.paths import citation_edge_features
 from src.service.gragh.citation.index import normalize_doi
+from src.service.gragh.evaluate.stage2.config import INHERITANCE_LABEL
 
 
 # Column groups (kept explicit so a learned model can consume the same split).
@@ -35,6 +40,11 @@ ASYMMETRIC_COLUMNS = (
     "citation_freq",
     "pagerank_target",
 )
+
+# Model input contract: this order *is* the model's column order.
+MODEL_FEATURE_NAMES = SYMMETRIC_COLUMNS + ASYMMETRIC_COLUMNS
+# Optional 8th column: the Stage-1 LLM verdict encoded as 0/1.
+STAGE1_FEATURE_NAME = "stage1_inheritance"
 
 
 def _to_float(value) -> Optional[float]:
@@ -149,3 +159,48 @@ def lookup(
     if fv is None:
         return FeatureVector(missing=True)
     return fv
+
+
+# ── Model input contract (shared by training and inference) ────────────
+
+def model_feature_names(use_stage1_label: bool = False) -> Tuple[str, ...]:
+    """Return the model's column names in the exact order ``to_model_row`` emits."""
+    if use_stage1_label:
+        return MODEL_FEATURE_NAMES + (STAGE1_FEATURE_NAME,)
+    return MODEL_FEATURE_NAMES
+
+
+def to_model_row(
+    features: FeatureVector,
+    stage1_label: Optional[str] = None,
+    use_stage1_label: bool = False,
+) -> List[float]:
+    """
+    Flatten a :class:`FeatureVector` into one model input row.
+
+    Training and :class:`LearnedClassifier` must both build their rows here so
+    the column order can never drift apart. Absent values become ``nan`` for the
+    estimator's imputer to fill.
+    """
+    row: List[float] = [
+        float("nan") if getattr(features, name) is None
+        else float(getattr(features, name))
+        for name in MODEL_FEATURE_NAMES
+    ]
+    if use_stage1_label:
+        row.append(
+            1.0 if (stage1_label or "").strip() == INHERITANCE_LABEL else 0.0
+        )
+    return row
+
+
+def assert_feature_names(expected: Sequence[str], use_stage1_label: bool) -> None:
+    """Raise when a persisted model's columns no longer match this contract."""
+    current = model_feature_names(use_stage1_label)
+    if tuple(expected) != current:
+        raise ValueError(
+            "Stage-2 model feature contract mismatch: model was trained on "
+            f"{list(expected)} but the current code produces {list(current)}. "
+            "Retrain the model (stage2-train) or align "
+            "use_stage1_label_feature with the training run."
+        )

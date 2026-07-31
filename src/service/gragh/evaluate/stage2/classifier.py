@@ -55,8 +55,8 @@ def _ge(value: Optional[float], threshold: float) -> bool:
     return value is not None and value >= threshold
 
 
-def _step(rule: str, fired: bool, detail: str, **features) -> dict:
-    """Build one decision-path trace entry."""
+def trace_step(rule: str, fired: bool, detail: str, **features) -> dict:
+    """Build one decision-path trace entry (shared by every classifier)."""
     return {"rule": rule, "fired": fired, "detail": detail, "features": features}
 
 
@@ -74,7 +74,7 @@ class RuleBasedClassifier:
 
         # ── Step 0: Stage-1 inheritance is final. ──────────────────────
         if stage1_label == INHERITANCE_LABEL:
-            path.append(_step(
+            path.append(trace_step(
                 "stage1_inheritance", True,
                 "Stage-1 LLM already classified this edge as inheritance; kept.",
             ))
@@ -85,7 +85,7 @@ class RuleBasedClassifier:
                 feature_snapshot=features.snapshot(),
             )
 
-        path.append(_step(
+        path.append(trace_step(
             "stage1_unknown", True,
             f"Stage-1 label='{stage1_label}'; entering Stage-2 adjudication.",
         ))
@@ -94,7 +94,7 @@ class RuleBasedClassifier:
         cf = features.citation_freq
         pr = features.pagerank_target
         recovered = _ge(cf, cfg.cf_recover_threshold)
-        path.append(_step(
+        path.append(trace_step(
             "A_citation_freq_recovery", recovered,
             (
                 f"citation_freq={cf} vs recover>={cfg.cf_recover_threshold}: "
@@ -109,7 +109,7 @@ class RuleBasedClassifier:
             strong_cf = _ge(cf, cfg.cf_high_threshold)
             pr_boost = _ge(pr, cfg.pagerank_target_boost)
             tier = TIER_HIGH if (strong_cf or pr_boost) else TIER_MEDIUM
-            path.append(_step(
+            path.append(trace_step(
                 "A_confidence", True,
                 (
                     f"cf_high(>={cfg.cf_high_threshold})={strong_cf}, "
@@ -146,7 +146,7 @@ class RuleBasedClassifier:
         if n_fired >= 1:
             fired_names = [k for k, v in primary.items() if v]
             tier = TIER_HIGH if (n_fired >= 2 or content_high) else TIER_MEDIUM
-            path.append(_step(
+            path.append(trace_step(
                 "B_parallel", True,
                 (
                     f"symmetric coupling fired={fired_names} "
@@ -177,7 +177,7 @@ class RuleBasedClassifier:
             tier = TIER_MEDIUM
         else:
             tier = TIER_HIGH
-        path.append(_step(
+        path.append(trace_step(
             "B_peripheral", True,
             (
                 f"all symmetric primaries below thresholds "

@@ -1,30 +1,38 @@
 """
-Configuration and tunable thresholds for Stage-2 feature adjudication.
+Configuration for Stage-2 edge adjudication (rule thresholds + learned model).
 
 Every threshold lives here (the single tuning surface) with a comment stating
-its domain rationale. Initial values are set from domain priors; they are meant
-to be re-tuned once a labeled edge set of a few hundred exists. The entry script
-only assembles a :class:`Stage2Config` and calls
-:func:`src.service.gragh.evaluate.stage2.pipeline.run_stage2`.
+its domain rationale. The entry script only assembles a :class:`Stage2Config`
+and calls :func:`src.service.gragh.evaluate.stage2.pipeline.run_stage2`;
+:class:`Stage2TrainConfig` plays the same role for
+:func:`src.service.gragh.evaluate.stage2.training.train_stage2_model`.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from typing import Dict, Tuple
 
 
 # Version stamped into every Stage-2 product's metadata for traceability.
-STAGE2_VERSION = "1.0.0"
+STAGE2_VERSION = "1.1.0"
+# Bumped whenever the model bundle format or feature contract changes.
+STAGE2_MODEL_VERSION = "1.0.0"
 
 # Final label set after Stage-2 adjudication.
 INHERITANCE_LABEL = "inheritance"
 PARALLEL_LABEL = "parallel"
 PERIPHERAL_LABEL = "peripheral"
+FINAL_LABELS = (INHERITANCE_LABEL, PARALLEL_LABEL, PERIPHERAL_LABEL)
 
 # Confidence tiers attached to each decision for human audit.
 TIER_HIGH = "high"
 TIER_MEDIUM = "medium"
 TIER_LOW = "low"
+
+# Classifier kinds selectable from the entry script.
+CLASSIFIER_RULE = "rule"
+CLASSIFIER_LEARNED = "learned"
 
 
 @dataclass
@@ -33,10 +41,30 @@ class Stage2Config:
 
     # ── Target dataset ─────────────────────────────────────────────────
     username: str = "administrator"
-    dataset_name: str = "leiting"
+    # dataset_name: str = "leiting"
+    dataset_name: str = "test-173"
 
     # When empty, products are written to users/{username}/{dataset}/graph/.
     output_dir: str = ""
+
+    # ── Classifier selection ───────────────────────────────────────────
+    # "rule": transparent threshold decision table (no training needed).
+    # "learned": supervised model trained by stage2-train on labeled edges.
+    classifier_kind: str = CLASSIFIER_RULE
+    # When empty, the learned classifier loads paths.stage2_model_bundle().
+    model_path: str = ""
+    # Confidence tiers for the learned classifier, from max(predict_proba).
+    # Probabilities are NOT calibrated (too few labels), so these only rank
+    # edges for human audit; they are not true probabilities.
+    learned_high_proba: float = 0.60
+    learned_medium_proba: float = 0.45
+    # Feed the Stage-1 LLM verdict to the model as an extra 0/1 column. Measured
+    # to give no gain on the current labeled set (GroupKFold acc 0.551 vs
+    # 0.559), so off by default; must match the training run's setting.
+    use_stage1_label_feature: bool = False
+    # When no feature row exists for an edge, the model would only see imputed
+    # medians; delegate to the rule-based classifier instead.
+    fallback_to_rules_on_missing: bool = True
 
     # ── Subtask A: false-negative inheritance recovery (asymmetric) ─────
     # citation_freq = N_ij / T_i = share of paper i's in-text citation
@@ -78,4 +106,52 @@ class Stage2Config:
         """Return a JSON-serialisable snapshot for product metadata."""
         data = asdict(self)
         data["stage2_version"] = STAGE2_VERSION
+        return data
+
+
+# Default location of the hand-labeled edge set (source_doi,target_doi,label).
+DEFAULT_LABEL_CSV = "evaluate/CG-evalutate/citation_edges.csv"
+
+
+@dataclass
+class Stage2TrainConfig:
+    """Full configuration for one Stage-2 model training run."""
+
+    # ── Training data ──────────────────────────────────────────────────
+    username: str = "administrator"
+    # Datasets whose edge_features.parquet + citation_edgelist.csv supply the
+    # feature rows; only edges also present in the label CSV are used.
+    train_datasets: Tuple[str, ...] = ("test-173",)
+    label_csv: str = DEFAULT_LABEL_CSV
+
+    # ── Model ──────────────────────────────────────────────────────────
+    # Key into training.MODEL_REGISTRY. random_forest wins on the current
+    # labeled set (GroupKFold acc 0.559 / macro-F1 0.529); the boosting
+    # variants overfit 118 samples (gbdt 0.537/0.504, hist_gbdt <=0.500).
+    model_kind: str = "random_forest"
+    # Overrides merged over the registry's small-sample defaults.
+    model_params: Dict = field(default_factory=dict)
+    random_state: int = 0
+
+    # ── Evaluation ─────────────────────────────────────────────────────
+    # "group": GroupKFold by citing paper, so no citing paper's edges span
+    # folds (the honest cross-paper estimate).
+    # "stratified": StratifiedKFold, an in-distribution upper bound only.
+    cv_strategy: str = "group"
+    n_splits: int = 4
+
+    # Must match Stage2Config.use_stage1_label_feature at inference time.
+    use_stage1_label_feature: bool = False
+
+    # When empty, artifacts go to paths.stage2_model_dir() (models/stage2/).
+    model_dir: str = ""
+
+    # ── Logging ────────────────────────────────────────────────────────
+    log_level: str = "INFO"
+
+    def to_metadata(self) -> dict:
+        """Return a JSON-serialisable snapshot for the training report."""
+        data = asdict(self)
+        data["train_datasets"] = list(self.train_datasets)
+        data["stage2_model_version"] = STAGE2_MODEL_VERSION
         return data

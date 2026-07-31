@@ -274,6 +274,26 @@ def citation_feature_report(username: str, dataset_name: str) -> Path:
 
 
 # ============================================================================
+# Models - Trained model artifacts (dataset-independent: a model trained on one
+# dataset's labeled edges is applied to any other dataset)
+# ============================================================================
+
+def stage2_model_dir() -> Path:
+    """Get the directory for Stage-2 edge classifier artifacts."""
+    return Path("models") / "stage2"
+
+
+def stage2_model_bundle() -> Path:
+    """Get the path to edge_classifier.joblib (pipeline + feature contract)."""
+    return stage2_model_dir() / "edge_classifier.joblib"
+
+
+def stage2_model_report() -> Path:
+    """Get the path to training_report.json (CV metrics + baselines)."""
+    return stage2_model_dir() / "training_report.json"
+
+
+# ============================================================================
 # Logs - Log files
 # ============================================================================
 

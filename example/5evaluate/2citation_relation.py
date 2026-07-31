@@ -9,16 +9,24 @@ logic lives in ``src/service/gragh/evaluate``.
   citation contexts (inheritance / unknown).
 - Stage-2: adjudicate the Stage-1 ``unknown`` edges from their raw feature
   vectors (edge_features.parquet) into the final label set
-  (inheritance / parallel / peripheral).
+  (inheritance / parallel / peripheral). Either the rule-based threshold table
+  or a trained supervised classifier decides.
+- Stage-2 training: fit that supervised classifier on the hand-labeled edge set
+  and report its cross-validated metrics next to the rule-based baseline.
 
 Run:
     # Stage-1 (default; both forms equivalent)
-    python -m example.5evaluate.citation_relation
-    python -m example.5evaluate.citation_relation stage1 --temperature 0.0
+    python -m example.5evaluate.2citation_relation
+    python -m example.5evaluate.2citation_relation stage1 --temperature 0.0
 
     # Stage-2 (requires Stage-1 products + edge_features.parquet)
-    python -m example.5evaluate.citation_relation stage2
-    python -m example.5evaluate.citation_relation stage2 --username administrator --dataset leiting
+    python -m example.5evaluate.2citation_relation stage2
+    python -m example.5evaluate.2citation_relation stage2 --username administrator --dataset leiting
+    python -m example.5evaluate.2citation_relation stage2 --dataset leiting --classifier learned
+
+    # Stage-2 model training (writes models/stage2/)
+    python -m example.5evaluate.2citation_relation stage2-train
+    python -m example.5evaluate.2citation_relation stage2-train --model gbdt --cv group
 """
 
 import argparse
@@ -32,8 +40,9 @@ if _PROJECT_ROOT not in sys.path:
 
 from src.service.gragh.evaluate.config import RelationEvalConfig
 from src.service.gragh.evaluate.pipeline import run
-from src.service.gragh.evaluate.stage2.config import Stage2Config
+from src.service.gragh.evaluate.stage2.config import Stage2Config, Stage2TrainConfig
 from src.service.gragh.evaluate.stage2.pipeline import run_stage2
+from src.service.gragh.evaluate.stage2.training import MODEL_REGISTRY, train_stage2_model
 
 
 def _add_stage1_args(parser: argparse.ArgumentParser) -> None:
@@ -59,6 +68,15 @@ def _add_stage2_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dataset", dest="dataset_name", default=defaults.dataset_name)
     parser.add_argument("--output-dir", dest="output_dir", default=defaults.output_dir,
                         help="Override output directory (default: dataset graph/).")
+    # Classifier selection.
+    parser.add_argument("--classifier", dest="classifier_kind",
+                        choices=["rule", "learned"],
+                        default=defaults.classifier_kind,
+                        help="rule: threshold decision table; "
+                             "learned: trained model from stage2-train.")
+    parser.add_argument("--model-path", dest="model_path", default=defaults.model_path,
+                        help="Learned model bundle (default: "
+                             "models/stage2/edge_classifier.joblib).")
     # Threshold overrides (Subtask A - asymmetric recovery).
     parser.add_argument("--cf-recover", dest="cf_recover_threshold", type=float,
                         default=defaults.cf_recover_threshold)
@@ -79,6 +97,33 @@ def _add_stage2_args(parser: argparse.ArgumentParser) -> None:
                         default=defaults.abstract_sim_threshold)
 
 
+def _add_stage2_train_args(parser: argparse.ArgumentParser) -> None:
+    defaults = Stage2TrainConfig()
+    parser.add_argument("--username", default=defaults.username)
+    parser.add_argument("--train-datasets", dest="train_datasets", nargs="+",
+                        default=list(defaults.train_datasets),
+                        help="Datasets supplying edge features + Stage-1 labels.")
+    parser.add_argument("--label-csv", dest="label_csv", default=defaults.label_csv,
+                        help="Hand-labeled edges (source_doi,target_doi,label).")
+    parser.add_argument("--model", dest="model_kind", choices=sorted(MODEL_REGISTRY),
+                        default=defaults.model_kind)
+    parser.add_argument("--cv", dest="cv_strategy", choices=["group", "stratified"],
+                        default=defaults.cv_strategy,
+                        help="group: GroupKFold by citing paper (honest); "
+                             "stratified: in-distribution upper bound.")
+    parser.add_argument("--n-splits", dest="n_splits", type=int,
+                        default=defaults.n_splits)
+    parser.add_argument("--seed", dest="random_state", type=int,
+                        default=defaults.random_state)
+    parser.add_argument("--use-stage1-feature", dest="use_stage1_label_feature",
+                        action="store_true",
+                        default=defaults.use_stage1_label_feature,
+                        help="Add the Stage-1 verdict as a 0/1 model column "
+                             "(must match the inference-time setting).")
+    parser.add_argument("--model-dir", dest="model_dir", default=defaults.model_dir,
+                        help="Artifact directory (default: models/stage2/).")
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Two-stage citation-edge relation evaluation.",
@@ -88,6 +133,8 @@ def _parse_args(argv=None):
         "stage1", help="LLM citation-context intent classification (default)."))
     _add_stage2_args(subparsers.add_parser(
         "stage2", help="Feature-based adjudication of Stage-1 unknown edges."))
+    _add_stage2_train_args(subparsers.add_parser(
+        "stage2-train", help="Train the Stage-2 supervised edge classifier."))
     # Default to stage1 when no subcommand is given (backward compatible).
     _add_stage1_args(parser)
     return parser.parse_args(argv)
@@ -119,6 +166,8 @@ def run_stage2_main(args) -> dict:
         username=args.username,
         dataset_name=args.dataset_name,
         output_dir=args.output_dir,
+        classifier_kind=args.classifier_kind,
+        model_path=args.model_path,
         cf_recover_threshold=args.cf_recover_threshold,
         cf_high_threshold=args.cf_high_threshold,
         pagerank_target_boost=args.pagerank_target_boost,
@@ -130,6 +179,7 @@ def run_stage2_main(args) -> dict:
     )
     summary = run_stage2(config)
     print("\n=== Stage-2 feature adjudication complete ===")
+    print(f"Classifier          : {summary['classifier']} ({summary['classifier_kind']})")
     print(f"Edges               : {summary['n_edges']}")
     print(f"Stage-1 labels      : {summary['stage1_label_distribution']}")
     print(f"Final labels        : {summary['final_label_distribution']}")
@@ -141,10 +191,51 @@ def run_stage2_main(args) -> dict:
     return summary
 
 
+def run_stage2_train_main(args) -> dict:
+    config = Stage2TrainConfig(
+        username=args.username,
+        train_datasets=tuple(args.train_datasets),
+        label_csv=args.label_csv,
+        model_kind=args.model_kind,
+        cv_strategy=args.cv_strategy,
+        n_splits=args.n_splits,
+        random_state=args.random_state,
+        use_stage1_label_feature=args.use_stage1_label_feature,
+        model_dir=args.model_dir,
+    )
+    summary = train_stage2_model(config)
+    print("\n=== Stage-2 model training complete ===")
+    print(f"Model               : {summary['model_kind']}")
+    print(f"Labeled edges       : {summary['n_samples']} "
+          f"({summary['label_distribution']})")
+    print(f"Citing paper groups : {summary['n_groups']}")
+    print(f"Features            : {summary['feature_names']}")
+    print(f"Dropped edges       : {summary['drops']}")
+    print(f"CV ({summary['cv_strategy']})          : "
+          f"accuracy={summary['cv_accuracy']:.3f} "
+          f"macro_f1={summary['cv_macro_f1']:.3f}")
+    print(f"  {summary['cv_description']}")
+    for name, metrics in summary["baselines"].items():
+        print(f"Baseline {name:<12}: accuracy={metrics['accuracy']:.3f} "
+              f"macro_f1={metrics['macro_f1']:.3f}")
+    print("Per-class (out-of-fold):")
+    for label in ("inheritance", "parallel", "peripheral"):
+        stats = summary["cv_per_class"].get(label)
+        if stats:
+            print(f"  {label:<12} P={stats['precision']:.3f} "
+                  f"R={stats['recall']:.3f} F1={stats['f1-score']:.3f} "
+                  f"n={int(stats['support'])}")
+    print(f"  model_bundle      : {summary['model_bundle']}")
+    print(f"  training_report   : {summary['training_report']}")
+    return summary
+
+
 def main(argv=None) -> dict:
     args = _parse_args(argv)
     if args.stage == "stage2":
         return run_stage2_main(args)
+    if args.stage == "stage2-train":
+        return run_stage2_train_main(args)
     # stage1 explicitly, or no subcommand (default).
     return run_stage1_main(args)
 

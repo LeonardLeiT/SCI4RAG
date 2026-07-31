@@ -4,8 +4,8 @@ End-to-end orchestration for Stage-2 feature adjudication.
 ``run_stage2(config)`` wires the stages: read Stage-1 edges/labels (from
 ``citation_edgelist.csv``) -> join the raw feature vectors from
 ``edge_features.parquet`` -> adjudicate each edge with an
-:class:`EdgeClassifier` (the rule-based one by default) -> serialize the final
-products into the graph directory.
+:class:`EdgeClassifier` (rule-based or learned, per ``config.classifier_kind``)
+-> serialize the final products into the graph directory.
 
 The entry script only assembles a :class:`Stage2Config` and calls this function;
 no core logic lives in the entry file. Edge direction is ``i -> j`` (paper i
@@ -31,12 +31,10 @@ from src.core.paths import (
     graph_dir,
 )
 from src.service.gragh.evaluate import serialize
-from src.service.gragh.evaluate.stage2.classifier import (
-    EdgeClassifier,
-    RuleBasedClassifier,
-)
+from src.service.gragh.evaluate.stage2.classifier import EdgeClassifier
 from src.service.gragh.evaluate.stage2.config import STAGE2_VERSION, Stage2Config
 from src.service.gragh.evaluate.stage2.features import load_feature_table, lookup
+from src.service.gragh.evaluate.stage2.learned import build_classifier
 
 
 def _read_stage1_edges(path) -> List[dict]:
@@ -84,15 +82,15 @@ def run_stage2(
 
     Args:
         config: Full configuration; defaults are used when omitted.
-        classifier: Edge classifier implementing the Stage-2 contract. Defaults
-            to :class:`RuleBasedClassifier`. Pass a learned classifier (same
-            Protocol, same FeatureVector input) to upgrade without other changes.
+        classifier: Edge classifier implementing the Stage-2 contract. When
+            omitted, ``config.classifier_kind`` selects the rule-based or the
+            learned one; both consume the same raw FeatureVector.
 
     Returns:
         A summary dict with output paths, counts and label distribution.
     """
     config = config or Stage2Config()
-    classifier = classifier or RuleBasedClassifier(config)
+    classifier = classifier or build_classifier(config)
     logger = get_user_logger(config.username, config.dataset_name)
     started = datetime.now(timezone.utc)
     logger.info(
@@ -155,6 +153,12 @@ def run_stage2(
         "username": config.username,
         "dataset_name": config.dataset_name,
         "classifier": type(classifier).__name__,
+        "classifier_kind": config.classifier_kind,
+        "model": {
+            "path": str(getattr(classifier, "bundle_path", "")),
+            "kind": getattr(classifier, "model_kind", ""),
+            "version": getattr(classifier, "model_version", ""),
+        },
         "n_edges": len(edges),
         "stage1_label_distribution": dict(stage1_counter),
         "final_label_distribution": dict(label_counter),
@@ -210,6 +214,8 @@ def run_stage2(
         "citation_relations_final": str(relations_path),
         "citation_edgelist_final": str(edgelist_path),
         "citation_graph_final_gexf": str(gexf_path),
+        "classifier": type(classifier).__name__,
+        "classifier_kind": config.classifier_kind,
         "n_edges": len(edges),
         "stage1_label_distribution": dict(stage1_counter),
         "final_label_distribution": dict(label_counter),
