@@ -11,6 +11,10 @@ apikey
 # User data
 users/
 !users/.gitkeep
+docs/
+.cursor/
+models/
+evaluate/CG-evalutate/
 
 # Python
 __pycache__/

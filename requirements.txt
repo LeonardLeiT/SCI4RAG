@@ -9,6 +9,7 @@ ddgs==9.11.2
 google-search-results==2.4.2
 python-dotenv==0.21.0
 loguru==0.7.3
+pypdf==5.1.0
 pyvis==0.3.2
 # Citation feature engineering (src/service/gragh/citation)
 scipy==1.15.3
@@ -16,4 +17,12 @@ pandas==2.3.3
 pyarrow==24.0.0
 scikit-learn==1.7.2
 sentence-transformers==5.5.1
+# Stage-2 learned edge classifier (src/service/gragh/evaluate/stage2)
+joblib==1.5.3
 # yake==0.7.3  # optional: only needed if re-enabling keyword extraction (removed feature)
+# Optional boosting backends for stage2-train --model xgboost / lightgbm.
+# Not installed by default: at the current labeled-set size the bagging models
+# score higher (see models/stage2/training_report.json), and lightgbm needs
+# libomp on macOS (brew install libomp). Worth revisiting past ~1000 labels.
+# xgboost==3.1.1
+# lightgbm==4.6.0
