@@ -3,11 +3,12 @@ import os
 import re
 from tqdm import tqdm
 
-SECTION_HEADER = re.compile(r'^#\s+\w+')
+# MinerU headings are often "## ..."; allow one or more leading hashes.
+SECTION_HEADER = re.compile(r'^#+\s+\w+')
 
 from pathlib import Path
 from src.core.logger import get_user_logger
-from src.core.states import CleanStatus, DoiStatus
+from src.core.states import CleanStatus
 from src.llm.chat.response import llm_response
 from src.service.document.load_document import parse_path_info, update_document_metadata
 from src.core.utils import load_json, save_json
@@ -128,6 +129,8 @@ def identify_main_section(file_data: dict) -> dict:
     references section (via REF_HEADER regex or REF_ENTRY fallback),
     and discards content after the references section.
 
+    Skips when ``clean_state`` is already Structured or Completed (S5 done).
+
     Args:
         file_data (dict): File metadata. See `FileData` (src/core/states.py)
 
@@ -136,6 +139,16 @@ def identify_main_section(file_data: dict) -> dict:
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
+
+    if file_data.get("clean_state") in {
+        CleanStatus.STRUCTURED,
+        CleanStatus.COMPLETED,
+    }:
+        logger.info(
+            "Already {state}, skip identify_main_section",
+            state=file_data["clean_state"],
+        )
+        return file_data
 
     content_markdown = load_markdown(file_data)
     content_markdown = clean_markdown_content(content_markdown)
@@ -196,6 +209,9 @@ def identify_detail(file_data: dict) -> dict:
     Reads label_structure.json, iterates chunks with tqdm. Uses LLM for abstract
     and main_letter detection, rule-based patterns for figure and table.
 
+    Skips when ``clean_state`` is already Structured or Completed (S5 done).
+    On success, sets ``clean_state`` to Structured.
+
     Args:
         file_data (dict): File metadata. See `FileData` (src/core/states.py)
 
@@ -204,6 +220,16 @@ def identify_detail(file_data: dict) -> dict:
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
+
+    if file_data.get("clean_state") in {
+        CleanStatus.STRUCTURED,
+        CleanStatus.COMPLETED,
+    }:
+        logger.info(
+            "Already {state}, skip identify_detail",
+            state=file_data["clean_state"],
+        )
+        return file_data
 
     label_path = clean_label_structure_json(username, dataset_name, file_data['file_id'])
     label_structure = load_json(label_path)
@@ -287,6 +313,13 @@ def identify_detail(file_data: dict) -> dict:
             pbar.update(1)
     logger.info("Saved label_structure.json with detail categories identified")
     save_json(label_structure, label_path, info=True)
+
+    file_data["clean_state"] = CleanStatus.STRUCTURED
+    update_document_metadata(username, dataset_name, file_data, info=False)
+    logger.info(
+        "clean_state -> {state} for {fid}",
+        state=CleanStatus.STRUCTURED, fid=file_data["file_id"],
+    )
     return file_data
 
 
@@ -297,22 +330,24 @@ def combine_label_structure(file_data: dict) -> dict:
     Stage 1: Merge figure/table/reference while preserving order.
     Stage 2: Merge main_letter with sentence-aware rules.
 
+    Skips when ``clean_state`` is already Completed (S6 done).
+    ``clean_state`` is advanced to Completed by ``clean_document``.
+
     Args:
         file_data (dict): File metadata. See `FileData` (src/core/states.py)
 
     Returns:
-        dict: Updated file_data with clean_state set to COMPLETED.
+        dict: Updated file_data.
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
 
-    # if file_data["DOI_state"] != DoiStatus.DOCUMENT_UPDATED:
-    #     logger.info("Need to update DOI first")
-    #     return file_data
-
-    # if file_data.get("clean_state") in {CleanStatus.COMPLETED, CleanStatus.FAILED}:
-    #     logger.info("Already {state}", state=file_data['clean_state'])
-    #     return file_data
+    if file_data.get("clean_state") == CleanStatus.COMPLETED:
+        logger.info(
+            "Already {state}, skip combine_label_structure",
+            state=file_data["clean_state"],
+        )
+        return file_data
 
     label_path = clean_label_structure_json(username, dataset_name, file_data['file_id'])
     label_structure = load_json(label_path)
@@ -361,7 +396,8 @@ def combine_label_structure(file_data: dict) -> dict:
     if ref_entries:
         stage1_result.append({
             "category": "reference",
-            "content": "\n".join(ref_entries)
+            # Blank-line join preserves author-year / bare-number splitting.
+            "content": "\n\n".join(ref_entries)
         })
 
     # ========== Stage 2: Merge main_letter ==========
@@ -429,14 +465,15 @@ def combine_label_structure(file_data: dict) -> dict:
     new_label_path = clean_label_cleaned_json(username, dataset_name, file_data['file_id'])
     logger.info("Saving final cleaned label_structure.json with {} chunks", len(final_result))
     save_json(final_result, new_label_path)
-    # file_data["clean_state"] = CleanStatus.COMPLETED
-    # update_document_metadata(username, dataset_name, file_data)
     return file_data
 
 
 def clean_document(file_data: dict) -> dict:
     """
-    Generate cleaned document.md (placeholder for Phase 2).
+    Generate cleaned document.md from label_structure_cleaned.json.
+
+    Skips when ``clean_state`` is already Completed. On success, sets
+    ``clean_state`` to Completed (S6 terminal state).
 
     Args:
         file_data (dict): File metadata.
@@ -446,7 +483,14 @@ def clean_document(file_data: dict) -> dict:
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
-    # doc_json_path = clean_dir(username, dataset_name, file_data["file_id"]) / "main_letter.json"
+
+    if file_data.get("clean_state") == CleanStatus.COMPLETED:
+        logger.info(
+            "Already {state}, skip clean_document",
+            state=file_data["clean_state"],
+        )
+        return file_data
+
     label_path = clean_label_cleaned_json(username, dataset_name, file_data["file_id"])
     doi_path = clean_doi_json(username, dataset_name, file_data["file_id"])
     md_path = clean_document_md(username, dataset_name, file_data["file_id"])
@@ -479,4 +523,10 @@ def clean_document(file_data: dict) -> dict:
         f.write(md_content)
     logger.success("Save markdown to: {path}", path=md_path)
 
+    file_data["clean_state"] = CleanStatus.COMPLETED
+    update_document_metadata(username, dataset_name, file_data, info=False)
+    logger.info(
+        "clean_state -> {state} for {fid}",
+        state=CleanStatus.COMPLETED, fid=file_data["file_id"],
+    )
     return file_data

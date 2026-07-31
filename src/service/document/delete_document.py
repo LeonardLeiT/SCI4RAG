@@ -11,7 +11,9 @@ from src.core.paths import (
     parse_path_info, ensure_parent_dir
 )
 from src.core.utils import load_json, save_json
-from src.service.document.load_document import load_document_metadata
+from src.service.document.load_document import (
+    load_document_metadata, remove_document_metadata,
+)
 
 def delete_document(file_data: dict) -> None:
     """
@@ -40,11 +42,9 @@ def delete_document(file_data: dict) -> None:
     if clean_folder.exists():
         shutil.rmtree(clean_folder, ignore_errors=True)
 
-    # 2. remove metadata entry from documents.json
-    json_path = documents_json(username, dataset_name)
-    all_meta = load_json(json_path)
-    all_meta.pop(file_id, None)
-    save_json(all_meta, json_path, info=False)
+    # 2. remove metadata entry from documents.json (lock-protected to stay
+    #    consistent with concurrent update_document_metadata writers)
+    remove_document_metadata(username, dataset_name, file_id)
 
     logger.info("Deleted document: {name} ({id})", name=file_data["file_name"], id=file_id)
 

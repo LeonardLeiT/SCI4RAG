@@ -6,6 +6,8 @@ JSON file I/O, file existence checks, similarity calculations, etc.
 """
 
 import json
+import os
+import tempfile
 import numpy as np
 from pathlib import Path
 from typing import Any, List, Optional, Union
@@ -38,10 +40,28 @@ def save_json(data: dict, path: Union[str, Path], indent: int = 2, info: bool = 
         data: Data to save
         indent: JSON indentation level (default: 2)
         info: Whether to print save confirmation (default: True)
+
+    The file is written atomically (to a temp file in the same directory, then
+    os.replace) so a concurrent reader never sees a half-written file and two
+    overlapping writers cannot interleave bytes into a corrupt file.
     """
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=indent, ensure_ascii=False)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=indent, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     if info:
         print(f"JSON saved to: {path}")
 

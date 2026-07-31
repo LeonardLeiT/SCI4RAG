@@ -2,6 +2,7 @@ import os
 import json
 import secrets
 import shutil
+import threading
 from pathlib import Path
 from glob import glob
 from datetime import datetime
@@ -15,6 +16,13 @@ from src.core.states import FileData
 from dataclasses import asdict
 
 
+# Guards the read-modify-write of the shared documents.json so that concurrent
+# per-file processing (e.g. a ThreadPoolExecutor batch) cannot clobber each
+# other's updates. Each writer only touches its own file_id key and reloads the
+# latest content under the lock, so distinct files never lose updates.
+_METADATA_LOCK = threading.Lock()
+
+
 def load_document_metadata(username: str, dataset_name: str) -> dict:
     """
     Load the documents.json metadata file for a given user and dataset.
@@ -24,6 +32,9 @@ def load_document_metadata(username: str, dataset_name: str) -> dict:
 def update_document_metadata(username: str, dataset_name: str, metadata: dict, info = True) -> None:
     """
     update the documents.json metadata file for a given user and dataset.
+
+    Thread-safe: the load/modify/save sequence runs under a module-level lock so
+    concurrent writers cannot corrupt documents.json or lose each other's keys.
 
     Args:
         username (str): The username of the user.
@@ -35,10 +46,35 @@ def update_document_metadata(username: str, dataset_name: str, metadata: dict, i
         None
     """
     json_path = documents_json(username, dataset_name)
-    doc_info = load_json(json_path)
-    doc_info[metadata["file_id"]] = metadata
-    doc_info[metadata["file_id"]]["update_time"] = datetime.now().strftime("%a, %d %b %Y %H:%M")
-    save_json(doc_info, json_path, info=info)
+    with _METADATA_LOCK:
+        doc_info = load_json(json_path)
+        doc_info[metadata["file_id"]] = metadata
+        doc_info[metadata["file_id"]]["update_time"] = datetime.now().strftime("%a, %d %b %Y %H:%M")
+        save_json(doc_info, json_path, info=info)
+
+def remove_document_metadata(username: str, dataset_name: str, file_id: str, info: bool = False) -> None:
+    """
+    Remove a single document entry from documents.json.
+
+    Shares the same module-level lock as ``update_document_metadata`` so the
+    read/modify/write cannot interleave with concurrent metadata updates. This
+    is what makes deletion safe during concurrent per-file processing (e.g. a
+    ThreadPoolExecutor batch that renames/dedupes files).
+
+    Args:
+        username (str): The username of the user.
+        dataset_name (str): The name of the dataset.
+        file_id (str): The file_id whose metadata entry should be removed.
+        info (bool, optional): Whether to print save confirmation. Defaults to False.
+
+    Returns:
+        None
+    """
+    json_path = documents_json(username, dataset_name)
+    with _METADATA_LOCK:
+        doc_info = load_json(json_path)
+        doc_info.pop(file_id, None)
+        save_json(doc_info, json_path, info=info)
 
 def load_PDF_file(username: str, dataset_name: str, file_path: str) -> dict:
     """

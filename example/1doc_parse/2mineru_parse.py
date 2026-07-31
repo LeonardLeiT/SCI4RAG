@@ -2,7 +2,10 @@ from src.service.document.load_document import load_document_metadata
 from src.service.parse.mineru.api.parser import mineru_parse, mineru_state, parse_doc
 
 username = "administrator"
-dataset_name = "leiting"
+# dataset_name = "leiting"
+dataset_name = "test-173"
+# dataset_name = "test-20"
+
 
 # Step 2: Use MinuerU to Parse
 # Run:  python -m example.1doc_parse.2mineru_parse
@@ -10,7 +13,7 @@ dataset_name = "leiting"
 # 1.Register new PDFs and load metadata
 pdf_files_data = load_document_metadata(username, dataset_name)
 
-# 4.Parse document to JSON (optional, can be done in data_clean step)
+# 4.Parse document to JSON
 for file_id, file_data in pdf_files_data.items():
     parse_doc(file_data)
 

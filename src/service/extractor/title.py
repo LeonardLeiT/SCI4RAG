@@ -70,3 +70,5 @@ def identify_title(file_data: dict) -> dict:
                     save_json(title_info, doi_path)
                 return file_data
             pbar.update(1)
+
+    return file_data

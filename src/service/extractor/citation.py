@@ -3,13 +3,16 @@ In-text citation extraction.
 
 Pipeline:
     1. Read the cleaned body text (``document.md``) and split it into sentences.
+       If ``document.md`` is missing or title-only, fall back to ``full.md``
+       body (references section stripped).
     2. Locate sentences that contain citation markers together with their
        previous and next sentence (context). Supported marker styles:
          - numeric bracket: ``[1-3]``, ``[4,5]``
          - numeric parenthesis: ``(9-12)``, ``(11, 13-15)`` (italic markers
            whose formatting is lost after markdown parsing)
-         - numeric superscript: ``crystals.8,20`` (superscript whose formatting
-           is partially lost after markdown parsing)
+         - numeric superscript: ``crystals.8,20`` (formatting partially lost),
+           MinerU ``$^{1,2}$`` / ``<sup>1–3</sup>``, and journal variants
+           such as ``<sup>1–12)</sup>`` / ``^{2)}``
          - author-year: ``(Smith et al., 2020)``, ``Smith et al. (2020)``
     3. Resolve each marker to the cited article title:
          - numeric: marker number -> raw reference string in the ``# References``
@@ -44,8 +47,87 @@ REF_HEADER = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-# Reference entry numbering at line start: [N] , (N) or N.
-_REF_ENTRY_LINE = re.compile(r'^\s*(?:\[(\d+)\]|\((\d+)\)|(\d{1,3})\.)\s+(.+)$')
+# Numbered entry at line start after marker normalization:
+# [N] , (N) , N) , N.  (whitespace after marker is optional —
+# MinerU often emits ``<sup>1</sup>Author`` with no space)
+_REF_ENTRY_LINE = re.compile(
+    r'^\s*(?:\[(\d+)\]|\((\d+)\)|(\d{1,3})\)|(\d{1,3})\.)\s*(.+)$'
+)
+
+# Raw (pre-normalization) entry forms used to locate bibliography lines
+# when full.md has no ``# References`` header.
+_RAW_REF_ENTRY_LINE = re.compile(
+    r'^\s*(?:'
+    r'\[\d+\]\s+\S'                                    # [1]
+    r'|\(\d+\)\s+\S'                                   # (1)
+    r'|\d{1,3}\.\s+\S'                                 # 1.
+    r'|\d{1,3}\)\s+\S'                                 # 1)
+    r'|<sup>\s*\d+\s*</sup>\s*\S'                      # <sup>1</sup>
+    r'|\$\^\{\d+\}\$\s*\S'                             # $^{1}$
+    r'|<sup>\s*[wx]\s*</sup>(?:\s*<sup>\s*[wx]\s*</sup>)*\s*\d+\s+\S'  # garbled
+    r'|\d{1,3}\s+[A-Z].*\b(?:18|19|20)\d{2}\b'         # bare "1 Author ... 1990"
+    r')',
+    re.IGNORECASE,
+)
+
+_AFFILIATION_LINE_RE = re.compile(
+    r'(?i)\b(?:department|university|laboratory|institute|school of|'
+    r'faculty|centro|centre|center for|affiliation)\b'
+)
+
+_YEAR_TOKEN_RE = re.compile(r'(?:18|19|20)\d{2}')
+
+
+def _is_bibliographic_entry_line(line: str) -> bool:
+    """
+    True when ``line`` looks like a numbered bibliography entry.
+
+    Filters out author-affiliation superscripts (``<sup>1</sup>Department...``)
+    and other non-bibliographic false positives of ``_RAW_REF_ENTRY_LINE``.
+    """
+    text = line.strip()
+    if not text or not _RAW_REF_ENTRY_LINE.match(text):
+        return False
+    if _AFFILIATION_LINE_RE.search(text):
+        return False
+    # Superscript / bare-number forms need a year token.
+    if re.match(r'^(?:<sup>|\$\^|\d{1,3}\s+[A-Z])', text, re.IGNORECASE):
+        if not _YEAR_TOKEN_RE.search(text):
+            return False
+    return True
+
+
+def _bibliographic_entry_indices(lines: List[str]) -> List[int]:
+    """Line indices of bibliographic entries (filtered)."""
+    return [i for i, line in enumerate(lines) if _is_bibliographic_entry_line(line)]
+
+
+def _trailing_reference_block_start(lines: List[str]) -> Optional[int]:
+    """
+    Locate the start of bibliography content when there is no References header.
+
+    Prefers the earliest filtered bibliographic entry. Returns None when fewer
+    than three such entries are present.
+    """
+    entry_idx = _bibliographic_entry_indices(lines)
+    if len(entry_idx) < 3:
+        return None
+    return entry_idx[0]
+
+
+def _assemble_reference_lines(lines: List[str]) -> str:
+    """
+    Build a synthetic reference section from scattered bibliographic lines.
+
+    APS-style footnotes often interleave prose / ACKNOWLEDGMENTS between
+    numbered entries. Concatenating from the first hit to EOF would let body
+    text be absorbed as entry continuations, so only the entry lines themselves
+    are kept (first-line text is enough for title matching).
+    """
+    entry_idx = _bibliographic_entry_indices(lines)
+    if len(entry_idx) < 3:
+        return ""
+    return "\n".join(lines[i] for i in entry_idx)
 
 
 def extract_reference_section(full_md_text: str) -> str:
@@ -53,8 +135,10 @@ def extract_reference_section(full_md_text: str) -> str:
     Return the reference section text of full.md.
 
     Prefers the text following a ``# References`` / ``# Bibliography`` header.
-    When no such header exists (some parsed papers drop it), falls back to the
-    trailing contiguous block of numbered entries (``[N]`` / ``(N)`` / ``N.``).
+    When no such header exists (some parsed papers drop it), falls back to
+    collecting numbered bibliographic entries scattered through the file
+    (``[N]`` / ``(N)`` / ``N.`` / ``N)`` / ``<sup>N</sup>`` / ``$^{N}$`` /
+    bare ``N Author``), which covers APS footnote-style layouts.
 
     Args:
         full_md_text (str): Full markdown text of the paper.
@@ -69,38 +153,56 @@ def extract_reference_section(full_md_text: str) -> str:
     if match:
         return full_md_text[match.end():]
 
-    # Fallback: no header -> locate the trailing block of numbered entries.
-    lines = full_md_text.splitlines()
-    entry_idx = {i for i, line in enumerate(lines) if _REF_ENTRY_LINE.match(line)}
-    if len(entry_idx) < 3:
+    return _assemble_reference_lines(full_md_text.splitlines())
+
+
+def extract_body_from_full_md(full_md_text: str) -> str:
+    """
+    Return the body of full.md with the references section stripped.
+
+    Used as a fallback when cleaned ``document.md`` contains no usable prose
+    (e.g. section labeling failed and only the title was written).
+    """
+    if not full_md_text:
         return ""
 
-    last = max(entry_idx)
-    start = last
-    nonentry_streak = 0
-    i = last - 1
-    while i >= 0:
-        if i in entry_idx:
-            start = i
-            nonentry_streak = 0
-        elif lines[i].strip() == "":
-            pass  # tolerate blank lines between entries
-        else:
-            nonentry_streak += 1
-            if nonentry_streak > 1:  # 2+ prose lines => block has ended
-                break
-        i -= 1
+    match = REF_HEADER.search(full_md_text)
+    if match:
+        return full_md_text[:match.start()].rstrip()
 
-    return "\n".join(lines[start:])
+    lines = full_md_text.splitlines()
+    start = _trailing_reference_block_start(lines)
+    if start is None:
+        return full_md_text
+    return "\n".join(lines[:start]).rstrip()
+
+
+def _document_body_is_sparse(text: str) -> bool:
+    """
+    True when document.md has essentially no body prose (title-only / empty).
+
+    Headings are ignored; remaining non-empty content below ~100 chars is
+    treated as sparse. This matches the failure mode where clean_document
+    wrote only ``## {title}`` because no ``main_letter`` chunks were labeled.
+    """
+    if not text or not text.strip():
+        return True
+    prose_parts: List[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        prose_parts.append(stripped)
+    return len(" ".join(prose_parts)) < 100
 
 
 def parse_reference_entries(ref_section: str) -> Dict[int, str]:
     """
     Build a mapping from reference number to its raw reference string.
 
-    Each entry in the reference section is numbered as ``[N]``, ``(N)`` or
-    ``N.``. Continuation lines (a wrapped reference) are appended to the
-    current entry.
+    Accepts numbering styles ``[N]``, ``(N)``, ``N.``, ``N)``, MinerU
+    ``<sup>N</sup>`` / ``$^{N}$``, garbled ``<sup>w</sup><sup>x</sup> N``,
+    and bare ``N Author``. Continuation lines are appended to the current entry.
 
     Args:
         ref_section (str): Reference section text.
@@ -108,18 +210,32 @@ def parse_reference_entries(ref_section: str) -> Dict[int, str]:
     Returns:
         Dict[int, str]: number -> raw reference string.
     """
+    if not ref_section:
+        return {}
+
+    # Align with reference.py: rewrite superscript / bare markers to [N].
+    from src.service.extractor.reference import _normalize_reference_markers
+
+    text = _normalize_reference_markers(ref_section)
+    # Journal style "1) Author" -> [1] Author
+    text = re.sub(r'(?m)^(\d{1,3})\)\s+', r'[\1] ', text)
+
     mapping: Dict[int, str] = {}
     current: Optional[int] = None
 
-    for line in ref_section.splitlines():
+    for line in text.splitlines():
         m = _REF_ENTRY_LINE.match(line)
         if m:
-            number = m.group(1) or m.group(2) or m.group(3)
+            number = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             current = int(number)
-            mapping[current] = m.group(4).strip()
+            content = (m.group(5) or "").strip()
+            # Drop residual HTML noise left inside names.
+            content = re.sub(r'</?sup>', '', content, flags=re.IGNORECASE).strip()
+            mapping[current] = content
         elif current is not None:
             extra = line.strip()
             if extra:
+                extra = re.sub(r'</?sup>', '', extra, flags=re.IGNORECASE).strip()
                 mapping[current] = (mapping[current] + " " + extra).strip()
 
     return mapping
@@ -367,7 +483,7 @@ def find_author_year_title(
 
     surname_l = surname.lower()
     for raw_key, info in references_json.items():
-        if str(info.get("year")) != str(year):
+        if not info or str(info.get("year")) != str(year):
             continue
         authors = info.get("author") or []
         in_authors = any(surname_l in str(a).lower() for a in authors)
@@ -403,23 +519,72 @@ _SUPERSCRIPT_RE = re.compile(
     r'([A-Za-z]{2,})\.\s*(\d+(?:\s*[,\-–—]\s*\d+)*)(?=\s+[A-Z(]|\s*$)'
 )
 
+# MinerU / markdown-preserved superscripts.
+# Body allows digit-internal spaces (OCR artifacts: "1 2" -> 12) and an
+# optional trailing ")" used by some journals (e.g. Mater. Trans. "1–12)").
+_SUP_BODY = r'[\d\s]+(?:\s*[–—\-,]\s*[\d\s]+)*'
+
+# LaTeX: $^{1}$, $^{1,2}$, $^{1–3}$, $^{1–12)}$
+_LATEX_SUP_RE = re.compile(
+    rf'\$\^\{{\s*({_SUP_BODY})\s*\)?\s*\}}\$'
+)
+
+# HTML: <sup>1</sup>, <sup>1–3</sup>, <sup>1,2,3,</sup>, <sup>1–12)</sup>
+_HTML_SUP_RE = re.compile(
+    rf'<sup>\s*({_SUP_BODY})\s*,?\s*\)?\s*</sup>',
+    re.IGNORECASE,
+)
+
+# Journal/math form without wrapping $...$: ^{2)} or ^ { 6 , 7 ) }
+_MATH_SUP_PAREN_RE = re.compile(
+    rf'\^\s*\{{\s*({_SUP_BODY})\s*\)\s*\}}'
+)
+
+
+def _sup_body_to_sentinel(raw_body: str) -> Optional[str]:
+    """
+    Turn a superscript numeric body into an internal ``⟦SUP:...⟧`` sentinel.
+
+    Returns None when the body does not expand to any valid citation number
+    (e.g. empty, non-numeric OCR garbage).
+    """
+    body = raw_body.strip().rstrip(')').rstrip(',').strip()
+    # Collapse digit-internal spaces from MinerU ("1 2" -> "12").
+    body = re.sub(r'(?<=\d)\s+(?=\d)', '', body)
+    body = re.sub(r'\s+', '', body)
+    if not body or not _expand_numeric(body):
+        return None
+    return f" ⟦SUP:{body}⟧"
+
 
 def _normalize_superscripts(text: str) -> str:
     """
-    Rewrite lost-superscript citations into sentinels before sentence splitting.
+    Rewrite superscript citations into sentinels before sentence splitting.
 
-    ``... single crystals.8,20 Therefore ...`` becomes
-    ``... single crystals ⟦SUP:8,20⟧. Therefore ...`` so that the period keeps
-    acting as a sentence boundary and the digits stay with their own sentence.
+    Handles four surface forms produced by PDF/markdown parsing:
+
+    * Lost superscript: ``crystals.8,20 Therefore`` ->
+      ``crystals ⟦SUP:8,20⟧. Therefore`` (period kept as sentence boundary).
+    * LaTeX: ``$^{1,2}$`` / ``$^{1–12)}$``
+    * HTML: ``<sup>1–3</sup>`` / ``<sup>1–12)</sup>``
+    * Journal math: ``^{2)}`` / ``^ { 6 , 7 ) }``
     """
-    def _repl(m: "re.Match") -> str:
+    def _repl_markup(m: "re.Match") -> str:
+        sentinel = _sup_body_to_sentinel(m.group(1))
+        return sentinel if sentinel is not None else m.group(0)
+
+    text = _HTML_SUP_RE.sub(_repl_markup, text)
+    text = _LATEX_SUP_RE.sub(_repl_markup, text)
+    text = _MATH_SUP_PAREN_RE.sub(_repl_markup, text)
+
+    def _repl_lost(m: "re.Match") -> str:
         word, digits = m.group(1), m.group(2)
         if word.lower() in _NON_SUPERSCRIPT_WORDS:
             return m.group(0)
         digits_clean = re.sub(r'\s+', '', digits)
         return f"{word} ⟦SUP:{digits_clean}⟧."
 
-    return _SUPERSCRIPT_RE.sub(_repl, text)
+    return _SUPERSCRIPT_RE.sub(_repl_lost, text)
 
 
 def render_markers(text: str) -> str:
@@ -427,6 +592,21 @@ def render_markers(text: str) -> str:
     return _SUP_SENTINEL_RE.sub(
         lambda m: "^{" + re.sub(r'\s+', '', m.group(1)) + "}", text
     )
+
+
+def _strip_inline_math(text: str) -> str:
+    """
+    Remove inline ``$...$`` spans, preserving any citation sentinels already
+    injected inside them (e.g. ``$\\mathrm{Al}, ⟦SUP:2⟧$`` from ``^{2)}``).
+    """
+    def _repl(m: "re.Match") -> str:
+        inner = m.group(0)
+        bodies = _SUP_SENTINEL_RE.findall(inner)
+        if not bodies:
+            return " "
+        return " " + " ".join(f"⟦SUP:{b}⟧" for b in bodies) + " "
+
+    return re.sub(r'\$[^$]*\$', _repl, text)
 
 
 def split_sentences(text: str) -> List[str]:
@@ -447,13 +627,17 @@ def split_sentences(text: str) -> List[str]:
     if not text:
         return []
 
-    # Remove block math, image links and inline math
+    # Remove block math and image links first. Inline $...$ must wait until
+    # after superscript normalization, otherwise MinerU citation markers
+    # like $^{1,2}$ would be wiped out with ordinary math.
     text = re.sub(r'\$\$.*?\$\$', ' ', text, flags=re.DOTALL)
     text = re.sub(r'!\[[^\]]*\]\([^)]*\)', ' ', text)
-    text = re.sub(r'\$[^$]*\$', ' ', text)
 
-    # Recover lost superscript citations (e.g. "crystals.8,20 Therefore")
+    # Convert HTML / LaTeX / lost superscript citations into sentinels.
     text = _normalize_superscripts(text)
+
+    # Strip remaining inline math (degrees, variables, etc.).
+    text = _strip_inline_math(text)
 
     sentences: List[str] = []
 
@@ -512,8 +696,8 @@ def extract_citations(file_data: dict) -> dict:
 
     if not exists(document_md_path):
         logger.warning(
-            "citation: document.md not found for {fid}, no citation sentences "
-            "can be located", fid=file_id
+            "citation: document.md not found for {fid}, will try full.md "
+            "fallback", fid=file_id
         )
         body_text = ""
     else:
@@ -530,6 +714,18 @@ def extract_citations(file_data: dict) -> dict:
         logger.warning(
             "citation: references.json empty/missing for {fid}, titles cannot "
             "be matched", fid=file_id
+        )
+
+    # When section cleaning left document.md title-only (no main_letter),
+    # fall back to full.md body so in-text markers are still recoverable.
+    body_source = "document.md"
+    if _document_body_is_sparse(body_text) and full_text:
+        body_text = extract_body_from_full_md(full_text)
+        body_source = "full.md"
+        logger.warning(
+            "citation: document.md sparse/empty for {fid}, falling back to "
+            "full.md body ({n} chars)",
+            fid=file_id, n=len(body_text),
         )
 
     num_to_raw = parse_reference_entries(extract_reference_section(full_text))
@@ -587,9 +783,9 @@ def extract_citations(file_data: dict) -> dict:
             )
 
     logger.info(
-        "citation: {fid} sentences={sents} citations={cites} "
+        "citation: {fid} body_source={src} sentences={sents} citations={cites} "
         "(numeric={num} author-year={ay}) subtypes={subs} missing_titles={miss}",
-        fid=file_id, sents=n, cites=len(citations),
+        fid=file_id, src=body_source, sents=n, cites=len(citations),
         num=style_counts["numeric"], ay=style_counts["author-year"],
         subs=subtype_counts, miss=missing_titles,
     )
@@ -686,6 +882,10 @@ def process_citations(file_data: dict, reidentify: bool = False) -> dict:
     When ``reidentify`` is False, files already marked as done / Not_Found are
     skipped to avoid redundant re-processing.
 
+    Sets ``file_data["_citation_extracted"]`` to True when extraction actually
+    ran, so ``process_citation_aggregation`` can still run after a fresh
+    extract (``citation_state`` is already terminal at that point).
+
     Args:
         file_data (dict): File metadata.
         reidentify (bool): Force re-extraction even if already processed.
@@ -695,6 +895,8 @@ def process_citations(file_data: dict, reidentify: bool = False) -> dict:
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
+
+    file_data.pop("_citation_extracted", None)
 
     if not reidentify:
         state = file_data.get("citation_state")
@@ -712,6 +914,7 @@ def process_citations(file_data: dict, reidentify: bool = False) -> dict:
 
     file_data["citation_state"] = "done" if result["citations"] else "Not_Found"
     update_document_metadata(username, dataset_name, file_data, info=False)
+    file_data["_citation_extracted"] = True
     logger.info(
         "citation: {fid} -> {state} ({n} citations) saved to {path}",
         fid=file_data["file_id"], state=file_data["citation_state"],
@@ -849,18 +1052,34 @@ def aggregate_citations(file_data: dict) -> dict:
     }
 
 
-def process_citation_aggregation(file_data: dict) -> dict:
+def process_citation_aggregation(file_data: dict, reidentify: bool = False) -> dict:
     """
     Build and persist the article-grouped citation file (citation_by_article.json).
 
+    When ``reidentify`` is False, skip if citation extraction was also skipped
+    (``citation_state`` already terminal and ``_citation_extracted`` not set).
+    Fresh extractions always aggregate, even though ``citation_state`` is already
+    written to done / Not_Found by ``process_citations``.
+
     Args:
         file_data (dict): File metadata.
+        reidentify (bool): Force re-aggregation even if already processed.
 
     Returns:
-        dict: The article-grouped result.
+        dict: The article-grouped result, or the unchanged file_data on skip.
     """
     username, dataset_name = parse_path_info(file_data["file_path"])
     logger = get_user_logger(username, dataset_name)
+
+    freshly_extracted = bool(file_data.pop("_citation_extracted", False))
+    if not reidentify and not freshly_extracted:
+        state = file_data.get("citation_state")
+        if state in ("done", "Not_Found"):
+            logger.info(
+                "citation-agg: skip {fid} (state={state})",
+                fid=file_data["file_id"], state=state,
+            )
+            return file_data
 
     result = aggregate_citations(file_data)
 

@@ -9,10 +9,10 @@ Edge rows are directed citation edges ``i -> j`` (paper i cites paper j), and
 the candidate universe is restricted to local papers that cite one another.
 
 Run:
-    python -m example.5evaluate.citation_feature
-    python example/5evaluate/citation_feature.py --username administrator --dataset leiting
-    python example/5evaluate/citation_feature.py --disable-semantic   # skip embeddings
-    python example/5evaluate/citation_feature.py --candidate-scope all_local
+    python -m example.5evaluate.1citation_feature
+    python example/5evaluate/1citation_feature.py --username administrator --dataset leiting
+    python example/5evaluate/1citation_feature.py --disable-semantic   # skip embeddings
+    python example/5evaluate/1citation_feature.py --candidate-scope all_local
 """
 
 import argparse
