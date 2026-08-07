@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>引文图 · {{ config.username }} / {{ config.dataset_name }}</title>
+{% if assets.mode == 'inline' %}
+<style>{{ assets.css }}</style>
+<script>{{ assets.js }}</script>
+{% else %}
+<link rel="stylesheet" href="{{ cdn_css }}" />
+<script src="{{ cdn_js }}"></script>
+{% endif %}
+<style>
+  :root {
+    --bg: #f5f7fa;
+    --panel: #ffffff;
+    --border: #dfe4ec;
+    --text: #2c3e50;
+    --muted: #7a8699;
+    --accent: #2f6fb3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                 "Hiragino Sans GB", "Microsoft YaHei", Helvetica, Arial, sans-serif;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .title { font-size: 16px; font-weight: 600; }
+  .title small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .switch {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    background: #eef1f6;
+  }
+  .switch button {
+    border: 0;
+    background: transparent;
+    padding: 7px 18px;
+    font-size: 13px;
+    color: var(--muted);
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .switch button.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .stats { font-size: 12px; color: var(--muted); margin-left: auto; text-align: right; }
+  .ghost {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .ghost:hover { border-color: var(--accent); color: var(--accent); }
+  main { display: flex; align-items: stretch; height: {{ config.height }}; }
+  #graph { flex: 1 1 auto; min-width: 0; height: 100%; background: var(--bg); }
+  #legend {
+    flex: 0 0 250px;
+    overflow-y: auto;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 14px 16px;
+    font-size: 12px;
+  }
+  #legend h4 { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .legend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 5px 0; }
+  .legend-row svg { flex: 0 0 auto; }
+  .legend-row .name { flex: 1 1 100%; }
+  .legend-row .count { margin-left: auto; color: var(--muted); }
+  .legend-note {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  div.vis-tooltip {
+    white-space: normal;
+    max-width: 420px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #ffffff;
+    box-shadow: 0 4px 14px rgba(44, 62, 80, .16);
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text);
+    padding: 10px 12px;
+  }
+  .tip-title { font-weight: 600; line-height: 1.45; margin-bottom: 6px; }
+  .tip-meta { color: var(--muted); font-size: 12px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    引文图可视化
+    <small id="subtitle"></small>
+  </div>
+  <div class="switch" id="switch">
+    <button type="button" data-view="{{ view_original }}">原始引文图</button>
+    <button type="button" data-view="{{ view_enhanced }}">增强引文图</button>
+  </div>
+  <button type="button" class="ghost" id="reset">重置视图</button>
+  <div class="stats" id="stats"></div>
+</header>
+<main>
+  <div id="graph"></div>
+  <div id="legend"></div>
+</main>
+<script>
+(function () {
+  const PAYLOAD = {{ payload_json }};
+  const VIEW_ORIGINAL = {{ view_original | tojson }};
+  const VIEW_ENHANCED = {{ view_enhanced | tojson }};
+  const VIEW_NAMES = { [VIEW_ORIGINAL]: "原始引文图", [VIEW_ENHANCED]: "增强引文图" };
+
+  let currentView = PAYLOAD.meta.defaultView;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  // vis-network renders a string tooltip as plain text; handing it a DOM
+  // element lets the full title and the publication year be styled separately.
+  function nodeTooltip(node) {
+    const box = el("div");
+    box.appendChild(el("div", "tip-title", node.fullTitle || node.doi));
+    const meta = el("div", "tip-meta");
+    meta.appendChild(el("div", null, "发表年份：" + (node.year === null || node.year === undefined ? "未知" : node.year)));
+    meta.appendChild(el("div", null, "DOI：" + node.doi));
+    meta.appendChild(el("div", null, "图内被引 " + node.inDegree + " 次 · 引用图内 " + node.outDegree + " 篇"));
+    box.appendChild(meta);
+    return box;
+  }
+
+  function edgeTooltip(edge, view) {
+    const box = el("div");
+    if (view === VIEW_ORIGINAL) {
+      box.appendChild(el("div", "tip-title", "cites"));
+    } else {
+      box.appendChild(el("div", "tip-title", edge.relation || "unlabeled"));
+      if (edge.confidenceTier) {
+        box.appendChild(el("div", "tip-meta", "confidence: " + edge.confidenceTier));
+      }
+    }
+    return box;
+  }
+
+  const nodes = new vis.DataSet(PAYLOAD.nodes.map(function (n) {
+    return Object.assign({}, n, { title: nodeTooltip(n) });
+  }));
+
+  const edges = new vis.DataSet(PAYLOAD.edges.map(function (e) {
+    return Object.assign(
+      { id: e.id, from: e.from, to: e.to, title: edgeTooltip(e, currentView) },
+      e.styles[currentView]
+    );
+  }));
+
+  const usePhysics = PAYLOAD.meta.layout === "physics";
+  const options = {
+    autoResize: true,
+    nodes: {
+      shape: "dot",
+      borderWidth: 2,
+      color: {
+        background: {{ node_color | tojson }},
+        border: {{ node_border | tojson }},
+        highlight: { background: {{ node_highlight | tojson }}, border: {{ node_border | tojson }} }
+      },
+      font: { size: 13, color: {{ node_font | tojson }}, strokeWidth: 4, strokeColor: "#ffffff" },
+      shadow: { enabled: true, size: 6, x: 0, y: 2, color: "rgba(44,62,80,.12)" }
+    },
+    edges: {
+      // "continuous" curves need no support nodes, so they also render
+      // correctly with the physics engine switched off.
+      smooth: { enabled: true, type: "continuous", roundness: 0.15 },
+      selectionWidth: 1.4
+    },
+    physics: usePhysics
+      ? { enabled: true, solver: "barnesHut",
+          barnesHut: { gravitationalConstant: -12000, springLength: 160, springConstant: 0.03 },
+          stabilization: { iterations: 300 } }
+      : { enabled: false },
+    interaction: { hover: true, tooltipDelay: 120, navigationButtons: true, keyboard: false }
+  };
+
+  const container = document.getElementById("graph");
+  const network = new vis.Network(container, { nodes: nodes, edges: edges }, options);
+
+  function renderLegend(view) {
+    const box = document.getElementById("legend");
+    box.innerHTML = "";
+    box.appendChild(el("h4", null, VIEW_NAMES[view] + " 图例"));
+    PAYLOAD.legend[view].forEach(function (item) {
+      const row = el("div", "legend-row");
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("width", "66");
+      svg.setAttribute("height", "16");
+      const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("x1", item.bothEnds ? "14" : "2");
+      line.setAttribute("y1", "8");
+      line.setAttribute("x2", "52");
+      line.setAttribute("y2", "8");
+      line.setAttribute("stroke", item.color);
+      line.setAttribute("stroke-width", "2");
+      if (item.dash) line.setAttribute("stroke-dasharray", item.dash);
+      svg.appendChild(line);
+      const head = document.createElementNS(svgNS, "polygon");
+      head.setAttribute("points", "52,3 64,8 52,13");
+      head.setAttribute("fill", item.color);
+      svg.appendChild(head);
+      if (item.bothEnds) {
+        // Parallel edges carry arrowheads at both endpoints (into cited and
+        // into citing); the legend shows opposing heads.
+        const tail = document.createElementNS(svgNS, "polygon");
+        tail.setAttribute("points", "14,3 2,8 14,13");
+        tail.setAttribute("fill", item.color);
+        svg.appendChild(tail);
+      }
+      row.appendChild(svg);
+      row.appendChild(el("span", "name", item.name + "（" + item.shape + "）"));
+      row.appendChild(el("span", "count", item.count + " 条"));
+      box.appendChild(row);
+    });
+    const note = el("div", "legend-note");
+    note.appendChild(el("div", null, "节点大小 ∝ 图内被引次数（最高 " + PAYLOAD.stats.maxInDegree + " 次）"));
+    note.appendChild(el("div", null, "悬停节点查看完整标题与发表年份"));
+    box.appendChild(note);
+  }
+
+  function renderStats() {
+    const dist = PAYLOAD.stats.labelDistribution;
+    const parts = Object.keys(dist).sort().map(function (k) { return k + " " + dist[k]; });
+    document.getElementById("stats").textContent =
+      PAYLOAD.stats.nNodes + " 篇论文 · " + PAYLOAD.stats.nEdges + " 条引用边 · " + parts.join(" / ");
+    document.getElementById("subtitle").textContent =
+      PAYLOAD.meta.username + " / " + PAYLOAD.meta.dataset + " · " + PAYLOAD.meta.sourceKind +
+      " · v" + PAYLOAD.meta.vizVersion;
+  }
+
+  function setView(view) {
+    currentView = view;
+    // Only the edge styling changes: nodes, positions and zoom stay put, so
+    // toggling is a pure re-paint of the same graph.
+    edges.update(PAYLOAD.edges.map(function (e) {
+      return Object.assign({ id: e.id, title: edgeTooltip(e, view) }, e.styles[view]);
+    }));
+    Array.prototype.forEach.call(document.querySelectorAll("#switch button"), function (btn) {
+      btn.classList.toggle("active", btn.dataset.view === view);
+    });
+    renderLegend(view);
+  }
+
+  document.getElementById("switch").addEventListener("click", function (event) {
+    const view = event.target.dataset && event.target.dataset.view;
+    if (view && view !== currentView) setView(view);
+  });
+  document.getElementById("reset").addEventListener("click", function () { network.fit(); });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "t" || event.key === "T") {
+      setView(currentView === VIEW_ENHANCED ? VIEW_ORIGINAL : VIEW_ENHANCED);
+    }
+  });
+
+  renderStats();
+  setView(currentView);
+  network.once("afterDrawing", function () { network.fit(); });
+
+  // Handle for console inspection and for driving the page from a script.
+  window.citationGraph = {
+    network: network,
+    nodes: nodes,
+    edges: edges,
+    payload: PAYLOAD,
+    setView: setView,
+    getView: function () { return currentView; }
+  };
+})();
+</script>
+</body>
+</html>

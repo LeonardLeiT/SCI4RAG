@@ -11,6 +11,7 @@ Directory structure:
     - data_clean/: Cleaned and structured data
     - vector/: Vector database storage
     - graph/: Knowledge graph data
+    - visualize/: Interactive graph visualization products
     - logs/: Log files
 """
 
@@ -237,6 +238,20 @@ def graph_citation_edgelist_final_csv(username: str, dataset_name: str) -> Path:
 def graph_citation_graph_final_gexf(username: str, dataset_name: str) -> Path:
     """Get the path to citation_graph_final.gexf (Stage-2 classified graph)."""
     return graph_dir(username, dataset_name) / "citation_graph_final.gexf"
+
+
+# ============================================================================
+# Visualize - Interactive graph visualization products
+# ============================================================================
+
+def visualize_dir(username: str, dataset_name: str) -> Path:
+    """Get the directory for interactive visualization products."""
+    return user_base(username, dataset_name) / "visualize"
+
+
+def visualize_citation_html(username: str, dataset_name: str) -> Path:
+    """Get the path to citation_graph.html (original/enhanced toggle view)."""
+    return visualize_dir(username, dataset_name) / "citation_graph.html"
 
 
 # ============================================================================
