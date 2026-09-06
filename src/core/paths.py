@@ -195,19 +195,24 @@ def graph_document_md(username: str, dataset_name: str) -> Path:
     return graph_dir(username, dataset_name) / "document.md"
 
 
-def graph_tree_json(username: str, dataset_name: str) -> Path:
+def graph_file_dir(username: str, dataset_name: str, file_id: str) -> Path:
+    """Get the per-document knowledge-graph directory."""
+    return graph_dir(username, dataset_name) / file_id
+
+
+def graph_tree_json(username: str, dataset_name: str, file_id: str) -> Path:
     """Get the path to 01_tree.json (parsed tree structure)."""
-    return graph_dir(username, dataset_name) / "01_tree.json"
+    return graph_file_dir(username, dataset_name, file_id) / "01_tree.json"
 
 
-def graph_raw_json(username: str, dataset_name: str) -> Path:
+def graph_raw_json(username: str, dataset_name: str, file_id: str) -> Path:
     """Get the path to 02_raw.json (raw extracted triplets)."""
-    return graph_dir(username, dataset_name) / "02_raw.json"
+    return graph_file_dir(username, dataset_name, file_id) / "02_raw.json"
 
 
-def graph_final_json(username: str, dataset_name: str) -> Path:
+def graph_final_json(username: str, dataset_name: str, file_id: str) -> Path:
     """Get the path to 03_final.json (aligned and enriched triplets)."""
-    return graph_dir(username, dataset_name) / "03_final.json"
+    return graph_file_dir(username, dataset_name, file_id) / "03_final.json"
 
 
 def graph_citation_gexf(username: str, dataset_name: str) -> Path:
