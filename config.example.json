@@ -1,0 +1,31 @@
+{
+  "chatmodel": {
+    "method": "api",
+    "name": "deepseek",
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com",
+    "modelType": "deepseek-chat",
+    "model": "deepseek-chat",
+    "apiKey": "YOUR_DEEPSEEK_API_KEY"
+  },
+  "embedmodel": {
+    "method": "api",
+    "name": "aliyun",
+    "provider": "aliyun",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "modelType": "text-embedding-v4",
+    "model": "text-embedding-v4",
+    "apiKey": "YOUR_ALIYUN_API_KEY"
+  },
+  "google_web_search": {
+    "method": "api",
+    "apiKey": "YOUR_GOOGLE_SEARCH_API_KEY"
+  },
+  "parser": {
+    "method": "api",
+    "provider": "mineru"
+  },
+  "web_search": {
+    "providers": ["ddgs", "google"]
+  }
+}

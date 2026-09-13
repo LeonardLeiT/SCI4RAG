@@ -141,6 +141,18 @@ def clean_references_json(username: str, dataset_name: str, file_id: str) -> Pat
     return clean_dir(username, dataset_name, file_id) / "references.json"
 
 
+def clean_citation_json(username: str, dataset_name: str, file_id: str) -> Path:
+    """Get the path to citation.json containing extracted in-text citations."""
+    return clean_dir(username, dataset_name, file_id) / "citation.json"
+
+
+def clean_citation_by_article_json(
+    username: str, dataset_name: str, file_id: str
+) -> Path:
+    """Get the path to citations grouped by cited article."""
+    return clean_dir(username, dataset_name, file_id) / "citation_by_article.json"
+
+
 def clean_figures_json(username: str, dataset_name: str, file_id: str) -> Path:
     """Get the path to figures.json containing figure information."""
     return clean_dir(username, dataset_name, file_id) / "figures.json"
@@ -202,6 +214,65 @@ def graph_final_json(username: str, dataset_name: str) -> Path:
 def graph_citation_gexf(username: str, dataset_name: str) -> Path:
     """Get the path to citation_graph.gexf."""
     return graph_dir(username, dataset_name) / "citation_graph.gexf"
+
+
+def graph_citation_relations_json(username: str, dataset_name: str) -> Path:
+    """Get the path to Stage-1 citation relation classifications."""
+    return graph_dir(username, dataset_name) / "citation_relations.json"
+
+
+def graph_citation_edgelist_csv(username: str, dataset_name: str) -> Path:
+    """Get the path to the Stage-1 directed citation edge table."""
+    return graph_dir(username, dataset_name) / "citation_edgelist.csv"
+
+
+def graph_citation_relations_final_json(username: str, dataset_name: str) -> Path:
+    """Get the path to Stage-2 adjudicated citation relations."""
+    return graph_dir(username, dataset_name) / "citation_relations_final.json"
+
+
+def graph_citation_edgelist_final_csv(username: str, dataset_name: str) -> Path:
+    """Get the path to the Stage-2 directed citation edge table."""
+    return graph_dir(username, dataset_name) / "citation_edgelist_final.csv"
+
+
+def graph_citation_graph_final_gexf(username: str, dataset_name: str) -> Path:
+    """Get the path to the final classified paper citation graph."""
+    return graph_dir(username, dataset_name) / "citation_graph_final.gexf"
+
+
+# ============================================================================
+# Citation Features - Edge/node feature engineering products
+# ============================================================================
+
+def citation_features_dir(username: str, dataset_name: str) -> Path:
+    """Get the directory for citation feature engineering products."""
+    return user_base(username, dataset_name) / "citation-features"
+
+
+def citation_edge_features(username: str, dataset_name: str) -> Path:
+    """Get the path to the candidate-pair feature table."""
+    return citation_features_dir(username, dataset_name) / "edge_features.parquet"
+
+
+def citation_node_features(username: str, dataset_name: str) -> Path:
+    """Get the path to the local-paper node feature table."""
+    return citation_features_dir(username, dataset_name) / "node_features.parquet"
+
+
+def citation_title_embeddings_npy(username: str, dataset_name: str) -> Path:
+    """Get the path to cached title embedding vectors."""
+    return citation_features_dir(username, dataset_name) / "title_embeddings.npy"
+
+
+def citation_abstract_embeddings_npy(username: str, dataset_name: str) -> Path:
+    """Get the path to cached abstract embedding vectors."""
+    return citation_features_dir(username, dataset_name) / "abstract_embeddings.npy"
+
+
+def citation_feature_report(username: str, dataset_name: str) -> Path:
+    """Get the path to feature coverage and diagnostics."""
+    return citation_features_dir(username, dataset_name) / "feature_report.json"
 
 
 # ============================================================================

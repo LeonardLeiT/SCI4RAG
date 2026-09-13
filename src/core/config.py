@@ -1,7 +1,4 @@
-"""
-Configuration loader for SCI4RAG
-Loads model configurations from config.json and API keys from .env
-"""
+"""Load SCI4RAG model settings without committing API credentials."""
 import os
 import json
 from pathlib import Path
@@ -16,9 +13,21 @@ class Config:
         # Load environment variables
         load_dotenv(env_path)
         
-        # Load configuration file
-        config_file = Path(config_path)
-        if not config_file.exists():
+        # Resolve paths against the repository root as well as the caller's
+        # working directory. A clean GitHub checkout intentionally has no
+        # config.json, so fall back to the credential-free example for import
+        # and CLI discovery; real API calls still require keys from .env.
+        repository_root = Path(__file__).resolve().parents[2]
+        requested = Path(config_path)
+        candidates = [requested]
+        if not requested.is_absolute():
+            candidates.append(repository_root / requested)
+        config_file = next((path for path in candidates if path.exists()), None)
+        if config_file is None:
+            example = repository_root / "config.example.json"
+            if example.exists():
+                config_file = example
+        if config_file is None or not config_file.exists():
             raise FileNotFoundError(f"Configuration file not found: {config_path}")
         
         with open(config_file, 'r', encoding='utf-8') as f:

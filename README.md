@@ -113,6 +113,11 @@ Configuration is loaded automatically when you import models.
 
 ## 🎉 Key Features
 
+> The repository now includes the complete citation-aware multi-paper
+> knowledge-graph workflow. See [GRAPH_WORKFLOW.md](GRAPH_WORKFLOW.md) for the
+> combined project layout, secure configuration, execution order, and output
+> formats.
+
 ### 🍭 Data Clean and Extract
 
 - After parsing, the files inputted by the user will be turned into markdown format, which still exist many noise. This step will help to clean the data and extract the essential information.

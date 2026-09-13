@@ -67,13 +67,18 @@ def run_step1(username: str, dataset_name: str, file_id: str):
     - None (Saves the output directly to '01_tree.json').
     """
     current_dir = Path(__file__).resolve().parent
-    project_root = current_dir.parent.parent.parent
-    path = project_root / "users" / username / dataset_name / "data_clean" / file_id
+    # graph/ -> test/ -> administrator/ -> users/ -> project root
+    project_root = current_dir.parent.parent.parent.parent
+    source_path = project_root / "users" / username / dataset_name / "data_clean" / file_id
+    # All generated products stay under graph/ as required by the standalone
+    # experiment boundary; source documents are read-only inputs.
+    path = current_dir / "single_papers" / file_id
+    path.mkdir(parents=True, exist_ok=True)
 
-    with open(path / "document.md", "r", encoding="utf-8") as f:
+    with open(source_path / "document.md", "r", encoding="utf-8") as f:
         tree_dict = parse_markdown_to_tree(f.read()).to_dict()
 
     with open(path / "01_tree.json", "w", encoding="utf-8") as f:
         json.dump(tree_dict, f, ensure_ascii=False, indent=4)
 
-    print("[INFO] Step 1: Document tree parsed successfully.")
+    print(f"[INFO] Step 1: Document tree saved to {path / '01_tree.json'}")

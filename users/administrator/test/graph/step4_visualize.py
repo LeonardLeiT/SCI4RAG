@@ -1,65 +1,143 @@
-import json
+"""Step 4: render a typed single-paper knowledge graph with PyVis."""
+
 import colorsys
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
 import networkx as nx
 from pyvis.network import Network
-from pathlib import Path
 
 
-def run_step4(username: str, dataset_name: str, file_id: str):
-    """
-    Function: Generates an interactive HTML knowledge graph from the processed triplets, styling nodes by degree and highlighting predicted edges.
+EDGE_COLORS = {
+    "Inheritance": "#2563eb",
+    "Parallel": "#16a34a",
+    "Peripheral": "#94a3b8",
+}
 
-    Input:
-    - username (str): The username of the workspace.
-    - dataset_name (str): The name of the dataset.
-    - file_id (str): The unique identifier for the file directory.
 
-    Output:
-    - None (Saves the visualization to 'final_graph.html').
-    """
-    current_dir = Path(__file__).resolve().parent
-    project_root = current_dir.parent.parent.parent
-    path = project_root / "users" / username / dataset_name / "data_clean" / file_id
+def _project_root() -> Path:
+    """Return the SCI4RAG project root."""
+    return Path(__file__).resolve().parent.parent.parent.parent
 
-    with open(path / "03_final.json", "r", encoding="utf-8") as f:
-        triplets = json.load(f)
 
-    G = nx.DiGraph()
-    for t in triplets:
-        G.add_edge(t["source"], t["target"], label=t["relation"])
+def _load_graph(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Load the current graph schema while accepting legacy triplet lists."""
+    with open(path, "r", encoding="utf-8") as file:
+        data = json.load(file)
+    if isinstance(data, list):
+        edges = [{
+            "source": edge["source"],
+            "target": edge["target"],
+            "type": edge.get("type", "Peripheral"),
+            "description": edge.get("description") or edge.get("relation", ""),
+            "G_path": edge.get("G_path", []),
+        } for edge in data]
+        names = sorted({
+            endpoint
+            for edge in edges
+            for endpoint in (edge["source"], edge["target"])
+        })
+        return [{"id": name, "name": name, "G_path": []} for name in names], edges
+    return list(data.get("nodes", [])), list(data.get("edges", []))
 
-    net = Network(height="900px", width="100%", bgcolor="#f8f9fa", font_color="#2c3e50", directed=True)
-    degrees = dict(G.degree())
-    if not degrees: return
 
-    max_d = max(degrees.values()) or 1
-    min_d = min(degrees.values()) or 1
+def _edge_label(edge: Dict[str, Any], max_description: int = 70) -> str:
+    """Format an edge as ``Type (description)`` for visualization."""
+    description = str(edge.get("description", "")).strip()
+    if len(description) > max_description:
+        description = description[:max_description - 1] + "…"
+    return f"{edge.get('type', 'Peripheral')} ({description})"
 
-    for n in G.nodes():
-        deg = degrees.get(n, 1)
-        node_size = 15 + (deg * 3)
 
-        fraction = 0.5 if max_d == min_d else (deg - min_d) / (max_d - min_d)
+def run_step4(username: str, dataset_name: str, file_id: str) -> Path:
+    """Generate ``final_graph.html`` for one typed knowledge graph."""
+    paper_dir = Path(__file__).resolve().parent / "single_papers" / file_id
+    nodes, edges = _load_graph(paper_dir / "03_final.json")
+    html_path = paper_dir / "final_graph.html"
+
+    graph = nx.MultiDiGraph()
+    for node in nodes:
+        graph.add_node(node.get("id") or node["name"])
+    for edge in edges:
+        graph.add_edge(edge["source"], edge["target"], **edge)
+
+    network = Network(
+        height="900px",
+        width="100%",
+        bgcolor="#f8fafc",
+        font_color="#1e293b",
+        directed=True,
+    )
+    degrees = dict(graph.degree())
+    if not degrees:
+        network.write_html(str(html_path))
+        return html_path
+
+    max_degree = max(degrees.values()) or 1
+    min_degree = min(degrees.values()) or 1
+    node_lookup = {(node.get("id") or node["name"]): node for node in nodes}
+    for node_id in graph.nodes():
+        degree = degrees.get(node_id, 1)
+        fraction = (
+            0.5 if max_degree == min_degree
+            else (degree - min_degree) / (max_degree - min_degree)
+        )
         hue = 0.66 * (1.0 - fraction)
-        r, g, b = [int(x * 255) for x in colorsys.hls_to_rgb(hue, 0.5, 0.9)]
+        red, green, blue = [
+            int(channel * 255)
+            for channel in colorsys.hls_to_rgb(hue, 0.5, 0.9)
+        ]
+        node = node_lookup.get(node_id, {})
+        dois = sorted({
+            item.get("doi", "") for item in node.get("G_path", [])
+            if item.get("doi")
+        })
+        network.add_node(
+            node_id,
+            label=node.get("name", node_id),
+            size=15 + degree * 3,
+            color=f"rgba({red}, {green}, {blue}, 0.65)",
+            borderWidth=2,
+            shape="dot",
+            shadow=True,
+            title=(
+                f"Entity: {node.get('name', node_id)}\n"
+                f"Connections: {degree}\n"
+                f"DOI sources: {', '.join(dois) or 'unknown'}"
+            ),
+        )
 
-        net.add_node(n, label=n, size=node_size,
-                     color=f"rgba({r}, {g}, {b}, 0.6)",
-                     borderWidth=2, shape="dot", shadow=True,
-                     title=f"Entity: {n}\nConnections: {deg}")
+    for edge in edges:
+        edge_type = edge.get("type", "Peripheral")
+        description = edge.get("description", "")
+        network.add_edge(
+            edge["source"],
+            edge["target"],
+            label=_edge_label(edge),
+            title=description,
+            color={
+                "color": EDGE_COLORS.get(edge_type, EDGE_COLORS["Peripheral"]),
+                "highlight": "#0f172a",
+            },
+            width=2.5 if edge_type != "Peripheral" else 1.2,
+            arrows="to",
+            shadow=edge_type != "Peripheral",
+            font={
+                "size": 10,
+                "align": "middle",
+                "color": "#475569",
+                "strokeWidth": 2,
+                "strokeColor": "#ffffff",
+            },
+        )
 
-    for src, tgt, data in G.edges(data=True):
-        rel_text = data.get("label", "")
-        is_highlight = rel_text in ["[PREDICTED]", "is model of"]
-        edge_color = "#e74c3c" if is_highlight else "rgba(144, 164, 174, 0.5)"
-
-        net.add_edge(src, tgt, label=rel_text,
-                     color={"color": edge_color, "highlight": "rgba(44, 62, 80, 0.9)"},
-                     width=2.5 if is_highlight else 1.5, arrows="to", shadow=True,
-                     font={"size": 11, "align": "middle", "color": "#7f8c8d", "strokeWidth": 2,
-                           "strokeColor": "#ffffff"})
-
-    net.force_atlas_2based(gravity=-70, central_gravity=0.015, spring_length=180, spring_strength=0.06)
-    net.write_html(str(path / "final_graph.html"))
-
-    print("[INFO] Step 4: HTML graph visualization generated successfully.")
+    network.force_atlas_2based(
+        gravity=-70,
+        central_gravity=0.015,
+        spring_length=180,
+        spring_strength=0.06,
+    )
+    network.write_html(str(html_path))
+    print(f"[INFO] Step 4: graph visualization saved to {html_path}")
+    return html_path
