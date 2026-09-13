@@ -7,10 +7,18 @@
 apikey
 **/api_key
 **/api_key.json
+config.json
 
 # User data
-users/
+users/**
 !users/.gitkeep
+# Keep the reusable graph workflow source while excluding papers, caches,
+# embeddings, and generated results below users/.
+!users/administrator/
+!users/administrator/test/
+!users/administrator/test/graph/
+!users/administrator/test/graph/*.py
+!users/administrator/test/graph/requirements.txt
 
 # Python
 __pycache__/
